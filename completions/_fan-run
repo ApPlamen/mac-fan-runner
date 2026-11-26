@@ -1,0 +1,43 @@
+#compdef fan-run
+# zsh completion for fan-run.
+#
+# Install by copying this file to a directory on your $fpath as `_fan-run`,
+# e.g.:
+#     sudo cp completions/_fan-run /usr/share/zsh/site-functions/_fan-run
+# then restart your shell (or run `compinit`).
+
+_fan-run() {
+  local curcontext="$curcontext" state line
+  typeset -A opt_args
+
+  _arguments -C \
+    '(-f --fan)'{-f,--fan}'[target only fan N (0-indexed); omit for all fans]:fan index:->fanidx' \
+    '(- *)--help[show help and exit]' \
+    '1: :->action' \
+    '*:: :->rest' \
+    && return 0
+
+  case $state in
+    action)
+      local -a actions
+      actions=(
+        'status:show per-fan mode, min/max, actual and target RPM'
+        'auto:return fan(s) to automatic control (needs sudo)'
+      )
+      _describe -t commands 'command' actions
+      # Also allow a bare percentage.
+      _message 'percent (0-100)'
+      ;;
+    fanidx)
+      # Common two-fan layout; still just a hint, any integer is accepted.
+      local -a fans
+      fans=('0:fan 0 (Left Fan)' '1:fan 1 (Right Fan)')
+      _describe -t fans 'fan index' fans
+      ;;
+    rest)
+      _message 'percent (0-100) or --fan N'
+      ;;
+  esac
+}
+
+_fan-run "$@"

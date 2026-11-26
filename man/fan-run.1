@@ -1,0 +1,93 @@
+.TH FAN-RUN 1 "2026-11-26" "mac-fan-runner" "User Commands"
+.SH NAME
+fan-run \- set Mac fan speed by percentage
+.SH SYNOPSIS
+.B fan-run
+.I percent
+.RB [ --fan
+.IR N ]
+.br
+.B fan-run auto
+.RB [ --fan
+.IR N ]
+.br
+.B fan-run status
+.br
+.B fan-run --help
+.SH DESCRIPTION
+.B fan-run
+sets the speed of the fans on Apple Silicon Macs by percentage, talking to the
+System Management Controller (SMC) through IOKit. No kernel extension or
+background daemon is required.
+.PP
+A percentage is mapped linearly onto each fan's hardware RPM range, so
+.B 100
+is full blast and
+.B 0
+is the fan's lowest supported speed.
+.PP
+Reading fan state with
+.B status
+is unprivileged. Any command that changes the fans
+.RB ( percent " or " auto )
+writes to the SMC and therefore must run as root
+.RB ( sudo ).
+This is enforced by the SMC firmware, not by
+.BR fan-run .
+.SH COMMANDS
+.TP
+.I percent
+Set the targeted fan(s) to
+.I percent
+(0\(en100) in manual mode.
+.TP
+.B auto
+Return the targeted fan(s) to automatic control by macOS.
+.TP
+.B status
+Print each fan's mode, hardware min/max RPM, actual RPM and target RPM.
+.TP
+.B --help
+Show usage and exit.
+.SH OPTIONS
+.TP
+.BR --fan " " \fIN\fR ", " -f " " \fIN\fR
+Act only on fan
+.I N
+(0-indexed). When omitted, the command applies to all fans. On a two-fan
+MacBook, fan 0 is the Left Fan and fan 1 is the Right Fan.
+.SH EXAMPLES
+.TP
+.B sudo fan-run 100
+Full blast on all fans.
+.TP
+.B sudo fan-run 80
+80% of the RPM range on all fans.
+.TP
+.B sudo fan-run 100 --fan 0
+Full blast on fan 0 only.
+.TP
+.B sudo fan-run auto --fan 1
+Return fan 1 to automatic control.
+.TP
+.B sudo fan-run auto
+Hand all fans back to macOS.
+.TP
+.B fan-run status
+Inspect fans without sudo.
+.SH EXIT STATUS
+.B fan-run
+exits 0 on success and 1 on any error (bad arguments, missing privileges, or an
+SMC failure).
+.SH NOTES
+A manual setting stays in effect until
+.B fan-run auto
+is run, the machine sleeps and wakes, or it reboots.
+.B fan-run
+only ever raises or holds airflow \(em it will not drive a fan below its
+hardware minimum \(em so the thermal risk is low. Manual fan control overrides
+macOS's own thermal management; monitor temperatures and return to
+.B auto
+when done.
+.SH AUTHOR
+Part of the mac-fan-runner project.
