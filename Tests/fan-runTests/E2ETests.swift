@@ -90,6 +90,12 @@ func runFanRun(_ binary: URL, _ args: [String]) -> (status: Int32, out: String) 
     return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
 }
 
+// The SMC mode key for a fan: its discovered mdKey, or the conventional FNMd
+// fallback. Centralized so tests don't hand-build the same string repeatedly.
+func modeKey(_ fan: Fan) -> String {
+    fan.mdKey ?? fanKey(fan.index, "Md")
+}
+
 @Suite struct E2EReadbackTests {
     @Test func opensSMCConnection() throws {
         _ = try SMC()
@@ -225,13 +231,13 @@ struct E2EWriteTests {
         try fan.setTarget(smc, rpm: target)
 
         // Mode should report manual. thermalmonitord can lag a beat, so poll.
-        let becameManual = eventually(smc, fan.mdKey ?? "F\(fan.index)Md", timeout: 5) {
+        let becameManual = eventually(smc, modeKey(fan), timeout: 5) {
             $0.asUInt32 == 1
         }
         #expect(becameManual, "fan should enter manual mode after writeMode(true)")
 
         // Target RPM should land near what we asked for (within 2%).
-        let tgKey = "F\(fan.index)Tg"
+        let tgKey = fanKey(fan.index, "Tg")
         let hitTarget = eventually(smc, tgKey) { v in
             guard let rpm = v.asFloat else { return false }
             return abs(rpm - target) <= max(50, target * 0.02)
@@ -251,7 +257,7 @@ struct E2EWriteTests {
 
         // Now explicitly restore and confirm the mode leaves manual.
         try fan.writeMode(smc, manual: false)
-        let leftManual = eventually(smc, fan.mdKey ?? "F\(fan.index)Md") {
+        let leftManual = eventually(smc, modeKey(fan)) {
             $0.asUInt32 != 1
         }
         #expect(leftManual, "fan should leave manual mode after writeMode(false)")
@@ -259,7 +265,7 @@ struct E2EWriteTests {
 
     // Live actual-RPM read (Fan.actual is only sampled at discovery time).
     private func actualRPM(_ smc: SMC, _ fan: Fan) -> Float? {
-        try? smc.read("F\(fan.index)Ac").asFloat
+        try? smc.read(fanKey(fan.index, "Ac")).asFloat
     }
 
     // Set 100% and hold it long enough for the fan to physically spin up, then
@@ -286,7 +292,7 @@ struct E2EWriteTests {
         // Poll actual RPM for up to 10s; pass as soon as it clears a clear
         // spin-up threshold (well above idle and above the fan's own minimum).
         let spinUpTarget = max(idle + 1000, fan.min + 500)
-        let spunUp = eventually(smc, "F\(fan.index)Ac", timeout: 10) { v in
+        let spunUp = eventually(smc, fanKey(fan.index, "Ac"), timeout: 10) { v in
             guard let rpm = v.asFloat else { return false }
             return rpm >= spinUpTarget
         }
@@ -312,19 +318,19 @@ struct E2EWriteTests {
         // Ensure a clean starting point: both on auto.
         try? target.writeMode(smc, manual: false)
         try? other.writeMode(smc, manual: false)
-        _ = eventually(smc, other.mdKey ?? "F\(other.index)Md") { $0.asUInt32 != 1 }
+        _ = eventually(smc, modeKey(other)) { $0.asUInt32 != 1 }
 
         // Engage only fan 0.
         try target.writeMode(smc, manual: true)
         try target.setTarget(smc, rpm: target.percentToRPM(30))
 
-        let targetManual = eventually(smc, target.mdKey ?? "F\(target.index)Md", timeout: 5) {
+        let targetManual = eventually(smc, modeKey(target), timeout: 5) {
             $0.asUInt32 == 1
         }
         #expect(targetManual, "targeted fan 0 should enter manual mode")
 
         // Fan 1 must NOT have been switched to manual by the fan-0 operation.
-        let otherStillNotManual = (try? smc.read(other.mdKey ?? "F\(other.index)Md"))?.asUInt32 != 1
+        let otherStillNotManual = (try? smc.read(modeKey(other)))?.asUInt32 != 1
         #expect(otherStillNotManual, "non-targeted fan 1 should remain out of manual mode")
     }
 }
@@ -354,7 +360,7 @@ struct E2ECLITests {
         // Confirm fan 0 actually went manual.
         let f0 = fans[0]
         let becameManual = (0..<50).contains { _ in
-            if (try? smc.read(f0.mdKey ?? "F\(f0.index)Md"))?.asUInt32 == 1 { return true }
+            if (try? smc.read(modeKey(f0)))?.asUInt32 == 1 { return true }
             usleep(100_000)
             return false
         }
@@ -410,7 +416,7 @@ struct E2ECLITests {
 
         // Poll the SMC target until it converges to our requested RPM. In manual
         // mode F0Tg reflects our write; it can take a moment to apply.
-        let tgKey = "F\(fans[0].index)Tg"
+        let tgKey = fanKey(fans[0].index, "Tg")
         var tg: Float = 0
         var converged = false
         for _ in 0..<50 {

@@ -48,24 +48,20 @@ struct Fan {
     var mode: FanMode
     let mdKey: String?
 
-    private static func key(_ index: UInt32, _ suffix: String) -> String {
-        fanKey(index, suffix)
-    }
-
     private static func readRPM(_ smc: SMC, _ key: String) -> Float? {
         guard let v = try? smc.read(key), let r = v.asFloat, r.isFinite else { return nil }
         return r
     }
 
     private static func fanName(_ smc: SMC, _ index: UInt32, _ count: UInt32) -> String {
-        if let v = try? smc.read(key(index, "ID")), let name = decodeFanName(v.bytes) {
+        if let v = try? smc.read(fanKey(index, "ID")), let name = decodeFanName(v.bytes) {
             return name
         }
         return defaultFanName(index: index, count: count)
     }
 
     private static func probeMdKey(_ smc: SMC, _ index: UInt32) -> String? {
-        for k in [key(index, "Md"), key(index, "md")] where smc.exists(k) {
+        for k in [fanKey(index, "Md"), fanKey(index, "md")] where smc.exists(k) {
             return k
         }
         return nil
@@ -75,8 +71,8 @@ struct Fan {
         let count = (try? smc.read("FNum"))?.asUInt32 ?? 0
         var fans: [Fan] = []
         for index in 0..<count {
-            var minRPM = readRPM(smc, key(index, "Mn")) ?? 0
-            var maxRPM = readRPM(smc, key(index, "Mx")) ?? 6000
+            var minRPM = readRPM(smc, fanKey(index, "Mn")) ?? 0
+            var maxRPM = readRPM(smc, fanKey(index, "Mx")) ?? 6000
             if !(minRPM >= 0 && minRPM < maxRPM) {
                 minRPM = 0
                 maxRPM = 6000
@@ -98,8 +94,8 @@ struct Fan {
     }
 
     mutating func refresh(_ smc: SMC) {
-        if let a = Fan.readRPM(smc, Fan.key(index, "Ac")) { actual = a }
-        if let t = Fan.readRPM(smc, Fan.key(index, "Tg")) { target = t }
+        if let a = Fan.readRPM(smc, fanKey(index, "Ac")) { actual = a }
+        if let t = Fan.readRPM(smc, fanKey(index, "Tg")) { target = t }
         mode = readMode(smc)
     }
 
@@ -126,7 +122,7 @@ struct Fan {
     }
 
     func setTarget(_ smc: SMC, rpm: Float) throws {
-        let key = Fan.key(index, "Tg")
+        let key = fanKey(index, "Tg")
         let data = try smc.encodeRPM(key, rpm)
         try smc.write(key, data)
     }
