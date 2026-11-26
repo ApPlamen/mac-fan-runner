@@ -5,6 +5,14 @@
 Built for **Apple Silicon** (developed on an M2 Pro). It talks to the SMC through
 IOKit — no kernel extension, no background daemon, no Apple Developer account.
 
+## Requirements
+
+- An **Apple Silicon Mac with fans** (e.g. MacBook Pro, Mac mini, Studio). Fanless
+  Macs like the MacBook Air have nothing to control; `fan-run` exits with a clear
+  message there.
+- The **Swift toolchain** (full Xcode or just the Command Line Tools) to build.
+- **Root** (`sudo`) to change fan speed. Reading state needs no privileges.
+
 ## Usage
 
 ```
@@ -29,6 +37,7 @@ sudo fan-run 100 --fan 0    # full blast on fan 0 only
 sudo fan-run auto --fan 1   # return fan 1 to automatic control
 sudo fan-run auto           # hand all fans back to macOS
 fan-run status              # just look (no sudo needed)
+fan-run                     # no arguments prints usage
 ```
 
 ## Why sudo?
@@ -67,16 +76,19 @@ fan indices.
 
 ## Tests
 
-Unit tests and safe read-only end-to-end tests run with no privileges:
+The suite covers the pure logic (argument parsing, RPM scaling and encoding, SMC
+value decoding) as unit tests, plus read-only end-to-end tests that talk to the
+real SMC. These run with no privileges:
 
 ```sh
 swift test
 ```
 
-A second tier of e2e tests actually spins the fans and therefore needs root. They
-are skipped unless `FANRUN_E2E=1` is set **and** the process is root. Give them
-their own build directory so root-owned artifacts never clash with your normal
-`swift test` runs:
+A second tier of e2e tests actually spins the fans — including a per-fan spin-up
+check that both fans physically ramp — and therefore needs root. They are skipped
+unless `FANRUN_E2E=1` is set **and** the process is root. Give them their own
+build directory so root-owned artifacts never clash with your normal `swift test`
+runs:
 
 ```sh
 sudo FANRUN_E2E=1 swift test --scratch-path .build-sudo
