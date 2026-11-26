@@ -1,6 +1,5 @@
 .build/
-.build-sudo/
-.build-ci/
+.build-*/
 .swiftpm/
 *.xcodeproj
 .DS_Store
