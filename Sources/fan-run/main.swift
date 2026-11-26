@@ -70,7 +70,8 @@ func cmdStatus() {
 func cmdAuto(fanIndex: UInt32?) {
     guard isRoot() else { fail("fan-run: setting fan control requires sudo — try: sudo fan-run auto") }
     let smc = openSMC()
-    let fans = selectFans(requireFans(smc), index: fanIndex)
+    let all = requireFans(smc)
+    let fans = selectFans(all, index: fanIndex)
     for fan in fans {
         do {
             try fan.writeMode(smc, manual: false)
@@ -78,6 +79,11 @@ func cmdAuto(fanIndex: UInt32?) {
             fail("fan-run: \(fan.name): \(error)")
         }
     }
+    // Release the M3/M4 diagnostic unlock only once no fan is left in manual
+    // mode — otherwise a still-manual fan would lose control.
+    let anyStillManual = all.contains { $0.readMode(smc) == .manual }
+    if !anyStillManual { Fan.releaseUnlock(smc) }
+
     let scope = fanIndex == nil ? "All fans" : fans[0].name
     print("\(scope) returned to automatic control.")
 }
@@ -89,7 +95,9 @@ func cmdSet(_ pct: Double, fanIndex: UInt32?) {
     for fan in fans {
         let rpm = fan.percentToRPM(pct)
         do {
-            try fan.writeMode(smc, manual: true)
+            // engageManual applies the M3/M4 Ftst unlock if the firmware needs
+            // it; on M1/M2 it is a plain mode write.
+            try fan.engageManual(smc)
             try fan.setTarget(smc, rpm: rpm)
         } catch {
             fail("fan-run: \(fan.name): \(error)")

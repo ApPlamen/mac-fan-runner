@@ -89,5 +89,16 @@ hardware minimum \(em so the thermal risk is low. Manual fan control overrides
 macOS's own thermal management; monitor temperatures and return to
 .B auto
 when done.
+.PP
+On M1 and M2 Macs a direct mode write engages manual control. On M3 and M4
+firmware,
+.B thermalmonitord
+holds the fans in a system mode that rejects manual writes;
+.B fan-run
+applies the firmware's diagnostic unlock
+.RB ( Ftst )
+automatically before engaging manual mode and releases it on
+.BR auto .
+The M3/M4 path is implemented but has not been verified on that hardware.
 .SH AUTHOR
 Part of the mac-fan-runner project.

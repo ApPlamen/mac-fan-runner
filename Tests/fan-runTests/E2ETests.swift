@@ -203,6 +203,7 @@ struct E2EWriteTests {
         for fan in fans {
             try? fan.writeMode(smc, manual: false)
         }
+        Fan.releaseUnlock(smc)
     }
 
     // Poll a key until predicate holds or the timeout elapses; thermalmonitord
@@ -227,7 +228,7 @@ struct E2EWriteTests {
         // Use a modest 30% so we are above the hardware floor but not full blast.
         let target = fan.percentToRPM(30)
 
-        try fan.writeMode(smc, manual: true)
+        try fan.engageManual(smc)
         try fan.setTarget(smc, rpm: target)
 
         // Mode should report manual. thermalmonitord can lag a beat, so poll.
@@ -245,6 +246,30 @@ struct E2EWriteTests {
         #expect(hitTarget, "target RPM should reflect the ~\(Int(target)) we set")
     }
 
+    // On M1/M2 the firmware accepts a direct mode write, so engageManual should
+    // succeed WITHOUT applying the Ftst unlock (returns false). On M3/M4 this
+    // would return true; we can only assert the M1/M2 path on this hardware.
+    @Test func engageManualUsesDirectPathWhenFirmwareAllows() throws {
+        let smc = try SMC()
+        let fans = try Fan.discover(smc)
+        try #require(!fans.isEmpty)
+        defer { restoreAuto(smc, fans) }
+
+        let fan = fans[0]
+        // Ensure we start from auto so engageManual actually performs the write.
+        try? fan.writeMode(smc, manual: false)
+        _ = eventually(smc, modeKey(fan)) { $0.asUInt32 != 1 }
+
+        let usedUnlock = try fan.engageManual(smc)
+        let nowManual = eventually(smc, modeKey(fan), timeout: 5) { $0.asUInt32 == 1 }
+        #expect(nowManual, "engageManual should put the fan into manual mode")
+        // This machine (M2 Pro) takes the direct path; if a future run is on
+        // M3/M4 this expectation documents the difference rather than failing.
+        if smc.exists("Ftst") == false {
+            #expect(usedUnlock == false, "no Ftst key → must not have used the unlock")
+        }
+    }
+
     @Test func restoreReturnsToAuto() throws {
         let smc = try SMC()
         let fans = try Fan.discover(smc)
@@ -252,7 +277,7 @@ struct E2EWriteTests {
         defer { restoreAuto(smc, fans) }
 
         let fan = fans[0]
-        try fan.writeMode(smc, manual: true)
+        try fan.engageManual(smc)
         try fan.setTarget(smc, rpm: fan.percentToRPM(30))
 
         // Now explicitly restore and confirm the mode leaves manual.
@@ -286,7 +311,7 @@ struct E2EWriteTests {
 
         let idle = actualRPM(smc, fan) ?? 0
 
-        try fan.writeMode(smc, manual: true)
+        try fan.engageManual(smc)
         try fan.setTarget(smc, rpm: fan.percentToRPM(100))
 
         // Poll actual RPM for up to 10s; pass as soon as it clears a clear
@@ -321,7 +346,7 @@ struct E2EWriteTests {
         _ = eventually(smc, modeKey(other)) { $0.asUInt32 != 1 }
 
         // Engage only fan 0.
-        try target.writeMode(smc, manual: true)
+        try target.engageManual(smc)
         try target.setTarget(smc, rpm: target.percentToRPM(30))
 
         let targetManual = eventually(smc, modeKey(target), timeout: 5) {

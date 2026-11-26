@@ -13,6 +13,20 @@ IOKit — no kernel extension, no background daemon, no Apple Developer account.
 - The **Swift toolchain** (full Xcode or just the Command Line Tools) to build.
 - **Root** (`sudo`) to change fan speed. Reading state needs no privileges.
 
+## Compatibility
+
+| Hardware | Status |
+|----------|--------|
+| **M2 Pro** (`Mac14,x`) | ✅ Developed and tested on this machine, including the full fan-spinning e2e suite. |
+| **M1 / M2** (incl. Pro/Max) | ✅ Expected to work — same direct mode-write path that was tested. |
+| **M3 / M4** | ⚠️ Supported via a diagnostic unlock (`Ftst`): on these chips `thermalmonitord` blocks manual control until the unlock is applied, which `fan-run` does automatically before engaging manual mode and releases on `auto`. Implemented but **not verified on real M3/M4 hardware.** |
+| **M5** | ⚠️ Untested. `fan-run` probes the lowercase `F0md` mode key these may use, but the path is unverified and may need additional work. |
+| **Intel Macs** | ❌ Not supported — the SMC key layout and fixed-point encodings differ and are not implemented. |
+| **Fanless (MacBook Air)** | ❌ Nothing to control; exits with a clear message. |
+
+Reading fan state (`status`) works on any Mac the SMC exposes fans on. Only the
+*write* path has the M3/M4 unlock caveat above.
+
 ## Usage
 
 ```

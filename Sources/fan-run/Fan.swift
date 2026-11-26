@@ -121,6 +121,44 @@ struct Fan {
         }
     }
 
+    // Put the fan into manual mode. On M1/M2 a direct mode write works. On M3/M4
+    // firmware, thermalmonitord holds the fans in "System Mode" and rejects the
+    // write until a diagnostic unlock (`Ftst`) is applied; we then wait for the
+    // firmware to hand over control and retry. Returns true if the Ftst unlock
+    // was engaged (so the caller knows to release it when restoring auto).
+    @discardableResult
+    func engageManual(_ smc: SMC) throws -> Bool {
+        if readMode(smc) == .manual { return false }
+        // Direct path (M1/M2, and M3/M4 once already unlocked).
+        do {
+            try writeMode(smc, manual: true)
+            return false
+        } catch SMCError.notPrivileged {
+            throw SMCError.notPrivileged
+        } catch {
+            // Firmware rejected the mode write. If this machine exposes the
+            // diagnostic unlock key, apply it and retry; otherwise give up.
+            guard smc.exists("Ftst") else { throw error }
+            try smc.write("Ftst", [1])
+            // Firmware takes a few seconds to release the fans after unlock.
+            for attempt in 0..<60 {
+                usleep(100_000)
+                if (try? writeMode(smc, manual: true)) != nil,
+                   readMode(smc) == .manual {
+                    return true
+                }
+                if attempt == 59 { try writeMode(smc, manual: true) }
+            }
+            return true
+        }
+    }
+
+    // Release the M3/M4 diagnostic unlock, handing thermal control back to the
+    // firmware. Safe to call unconditionally; no-op if the key is absent.
+    static func releaseUnlock(_ smc: SMC) {
+        if smc.exists("Ftst") { try? smc.write("Ftst", [0]) }
+    }
+
     func setTarget(_ smc: SMC, rpm: Float) throws {
         let key = fanKey(index, "Tg")
         let data = try smc.encodeRPM(key, rpm)
