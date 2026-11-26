@@ -4,15 +4,21 @@ let usage = """
 fan-run — set Mac fan speed by percentage
 
 USAGE:
-  fan-run <percent>   Set all fans to <percent>% (0–100). Requires sudo.
-  fan-run auto        Return all fans to automatic control. Requires sudo.
-  fan-run status      Show per-fan mode, min/max, actual and target RPM.
+  fan-run <percent> [--fan N]   Set fan(s) to <percent>% (0–100). Requires sudo.
+  fan-run auto [--fan N]        Return fan(s) to automatic control. Requires sudo.
+  fan-run status                Show per-fan mode, min/max, actual and target RPM.
+  fan-run --help                Show this help.
+
+OPTIONS:
+  --fan N, -f N   Target only fan N (0-indexed). Omit to apply to all fans.
 
 EXAMPLES:
-  sudo fan-run 100    Full blast
-  sudo fan-run 80     80% of the fan's RPM range
-  sudo fan-run auto    Hand control back to macOS
-  fan-run status      (no sudo needed)
+  sudo fan-run 100            Full blast, all fans
+  sudo fan-run 80             80% of the RPM range, all fans
+  sudo fan-run 100 --fan 0    Full blast on fan 0 only
+  sudo fan-run auto --fan 1   Return fan 1 to automatic control
+  sudo fan-run auto           Hand all fans back to macOS
+  fan-run status              Inspect fans (no sudo needed)
 """
 
 func fail(_ message: String) -> Never {
@@ -41,6 +47,16 @@ func requireFans(_ smc: SMC) -> [Fan] {
     return fans
 }
 
+// Resolve an optional --fan index to the fans to act on, validating the index.
+func selectFans(_ all: [Fan], index: UInt32?) -> [Fan] {
+    guard let index else { return all }
+    guard let fan = all.first(where: { $0.index == index }) else {
+        let valid = all.map { String($0.index) }.joined(separator: ", ")
+        fail("fan-run: no fan with index \(index) (valid: \(valid))")
+    }
+    return [fan]
+}
+
 func cmdStatus() {
     let smc = openSMC()
     let fans = requireFans(smc)
@@ -51,10 +67,10 @@ func cmdStatus() {
     }
 }
 
-func cmdAuto() {
+func cmdAuto(fanIndex: UInt32?) {
     guard isRoot() else { fail("fan-run: setting fan control requires sudo — try: sudo fan-run auto") }
     let smc = openSMC()
-    let fans = requireFans(smc)
+    let fans = selectFans(requireFans(smc), index: fanIndex)
     for fan in fans {
         do {
             try fan.writeMode(smc, manual: false)
@@ -62,13 +78,14 @@ func cmdAuto() {
             fail("fan-run: \(fan.name): \(error)")
         }
     }
-    print("All fans returned to automatic control.")
+    let scope = fanIndex == nil ? "All fans" : fans[0].name
+    print("\(scope) returned to automatic control.")
 }
 
-func cmdSet(_ pct: Double) {
+func cmdSet(_ pct: Double, fanIndex: UInt32?) {
     guard isRoot() else { fail("fan-run: setting fan speed requires sudo — try: sudo fan-run \(Int(pct))") }
     let smc = openSMC()
-    let fans = requireFans(smc)
+    let fans = selectFans(requireFans(smc), index: fanIndex)
     for fan in fans {
         let rpm = fan.percentToRPM(pct)
         do {
@@ -84,24 +101,23 @@ func cmdSet(_ pct: Double) {
 
 // Entry point.
 let args = Array(CommandLine.arguments.dropFirst())
-guard let arg = args.first else {
+let command: Command
+do {
+    command = try parseCommand(args)
+} catch ParseError.empty {
     print(usage)
     exit(0)
+} catch {
+    fail("fan-run: \(error)\n\n\(usage)")
 }
 
-switch arg.lowercased() {
-case "status":
+switch command {
+case .status:
     cmdStatus()
-case "auto":
-    cmdAuto()
-case "-h", "--help", "help":
+case .help:
     print(usage)
-default:
-    guard let pct = Double(arg) else {
-        fail("fan-run: not a percentage or command: '\(arg)'\n\n\(usage)")
-    }
-    guard pct >= 0, pct <= 100 else {
-        fail("fan-run: percent must be between 0 and 100 (got \(arg))")
-    }
-    cmdSet(pct)
+case .auto(let fan):
+    cmdAuto(fanIndex: fan)
+case .set(let pct, let fan):
+    cmdSet(pct, fanIndex: fan)
 }

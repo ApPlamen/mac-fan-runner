@@ -8,21 +8,27 @@ IOKit — no kernel extension, no background daemon, no Apple Developer account.
 ## Usage
 
 ```
-fan-run <percent>   Set all fans to <percent>% (0–100). Requires sudo.
-fan-run auto        Return all fans to automatic control. Requires sudo.
-fan-run status      Show per-fan mode, min/max, actual and target RPM.
+fan-run <percent> [--fan N]   Set fan(s) to <percent>% (0–100). Requires sudo.
+fan-run auto [--fan N]        Return fan(s) to automatic control. Requires sudo.
+fan-run status                Show per-fan mode, min/max, actual and target RPM.
+fan-run --help                Show help.
 ```
 
 Percentage scales linearly between each fan's hardware minimum and maximum RPM,
 so `100` is full blast and `0` is the fan's lowest supported speed.
 
+`--fan N` (or `-f N`) targets a single fan by 0-indexed number; omit it to apply
+to all fans. On a two-fan MacBook, fan 0 is the Left Fan and fan 1 is the Right Fan.
+
 ### Examples
 
 ```sh
-sudo fan-run 100     # full blast
-sudo fan-run 80      # 80% of the RPM range
-sudo fan-run auto    # hand control back to macOS
-fan-run status       # just look (no sudo needed)
+sudo fan-run 100            # full blast, all fans
+sudo fan-run 80             # 80% of the RPM range, all fans
+sudo fan-run 100 --fan 0    # full blast on fan 0 only
+sudo fan-run auto --fan 1   # return fan 1 to automatic control
+sudo fan-run auto           # hand all fans back to macOS
+fan-run status              # just look (no sudo needed)
 ```
 
 ## Why sudo?
@@ -40,6 +46,24 @@ sudo cp .build/release/fan-run /usr/local/bin/fan-run
 ```
 
 Then `fan-run status`, `sudo fan-run 100`, etc. work from anywhere.
+
+### Man page (optional)
+
+```sh
+sudo cp man/fan-run.1 /usr/share/man/man1/fan-run.1
+man fan-run
+```
+
+### zsh completion (optional)
+
+Copy the completion to a directory on your `$fpath` and restart your shell:
+
+```sh
+sudo cp completions/_fan-run /usr/share/zsh/site-functions/_fan-run
+```
+
+It completes the `status`/`auto` commands, the `--fan`/`-f` flag, and hints the
+fan indices.
 
 ## Tests
 

@@ -231,3 +231,83 @@ import Testing
         #expect(FanMode.system.rawValue == "system")
     }
 }
+
+@Suite struct ParseCommandTests {
+    @Test func emptyThrows() {
+        #expect(throws: ParseError.empty) { try parseCommand([]) }
+    }
+
+    @Test func status() throws {
+        #expect(try parseCommand(["status"]) == .status)
+    }
+
+    @Test func helpVariants() throws {
+        #expect(try parseCommand(["--help"]) == .help)
+        #expect(try parseCommand(["-h"]) == .help)
+        #expect(try parseCommand(["help"]) == .help)
+    }
+
+    @Test func setAllFans() throws {
+        #expect(try parseCommand(["80"]) == .set(percent: 80, fan: nil))
+        #expect(try parseCommand(["0"]) == .set(percent: 0, fan: nil))
+        #expect(try parseCommand(["100"]) == .set(percent: 100, fan: nil))
+    }
+
+    @Test func autoAllFans() throws {
+        #expect(try parseCommand(["auto"]) == .auto(fan: nil))
+    }
+
+    @Test func fanFlagBeforePercent() throws {
+        #expect(try parseCommand(["--fan", "1", "80"]) == .set(percent: 80, fan: 1))
+    }
+
+    @Test func fanFlagAfterPercent() throws {
+        #expect(try parseCommand(["80", "--fan", "1"]) == .set(percent: 80, fan: 1))
+    }
+
+    @Test func shortFanFlag() throws {
+        #expect(try parseCommand(["-f", "0", "50"]) == .set(percent: 50, fan: 0))
+    }
+
+    @Test func fanFlagEquals() throws {
+        #expect(try parseCommand(["--fan=1", "50"]) == .set(percent: 50, fan: 1))
+    }
+
+    @Test func autoWithFan() throws {
+        #expect(try parseCommand(["auto", "--fan", "0"]) == .auto(fan: 0))
+        #expect(try parseCommand(["--fan", "1", "auto"]) == .auto(fan: 1))
+    }
+
+    @Test func caseInsensitiveAction() throws {
+        #expect(try parseCommand(["AUTO"]) == .auto(fan: nil))
+        #expect(try parseCommand(["Status"]) == .status)
+    }
+
+    @Test func missingFanValueThrows() {
+        #expect(throws: ParseError.missingFanValue) { try parseCommand(["80", "--fan"]) }
+    }
+
+    @Test func badFanValueThrows() {
+        #expect(throws: ParseError.badFanValue("x")) { try parseCommand(["80", "--fan", "x"]) }
+        #expect(throws: ParseError.badFanValue("-1")) { try parseCommand(["80", "--fan", "-1"]) }
+    }
+
+    @Test func fanFlagOnlyThrows() {
+        // A --fan with no action is not a complete command.
+        #expect(throws: ParseError.missingPercent) { try parseCommand(["--fan", "1"]) }
+    }
+
+    @Test func badPercentThrows() {
+        #expect(throws: ParseError.badPercent("banana")) { try parseCommand(["banana"]) }
+    }
+
+    @Test func outOfRangePercentThrows() {
+        #expect(throws: ParseError.percentOutOfRange("150")) { try parseCommand(["150"]) }
+        #expect(throws: ParseError.percentOutOfRange("-5")) { try parseCommand(["-5"]) }
+    }
+
+    @Test func fractionalPercentAccepted() throws {
+        #expect(try parseCommand(["33.5"]) == .set(percent: 33.5, fan: nil))
+    }
+}
+
