@@ -265,14 +265,19 @@ struct E2EWriteTests {
     // Set 100% and hold it long enough for the fan to physically spin up, then
     // assert the ACTUAL measured RPM climbed well above idle. This verifies real
     // airflow — the fan responding — not just that the SMC accepted a target.
-    // You should hear the fan ramp during this test.
-    @Test func fanPhysicallySpinsUpAtFullBlast() throws {
+    // Runs once PER fan index so each fan (Left and Right) is proven to spin up
+    // independently; an index with no matching fan is skipped. You should hear
+    // each fan ramp in turn during this test.
+    @Test(arguments: [UInt32(0), UInt32(1)])
+    func fanPhysicallySpinsUpAtFullBlast(index: UInt32) throws {
         let smc = try SMC()
         let fans = try Fan.discover(smc)
-        try #require(!fans.isEmpty)
-        defer { restoreAuto(smc, fans) }
+        guard let fan = fans.first(where: { $0.index == index }) else {
+            // This machine has no fan with this index; nothing to verify.
+            return
+        }
+        defer { try? fan.writeMode(smc, manual: false) }
 
-        let fan = fans[0]
         let idle = actualRPM(smc, fan) ?? 0
 
         try fan.writeMode(smc, manual: true)
@@ -287,7 +292,7 @@ struct E2EWriteTests {
         }
 
         let observed = actualRPM(smc, fan) ?? 0
-        let detail = "fan should physically spin up near max "
+        let detail = "\(fan.name) should physically spin up near max "
             + "(idle \(Int(idle)) RPM, needed ≥ \(Int(spinUpTarget)), "
             + "observed \(Int(observed)))"
         #expect(spunUp, Comment(rawValue: detail))
