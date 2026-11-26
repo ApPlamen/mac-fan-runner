@@ -59,34 +59,37 @@ fan-run                     # no arguments prints usage
 Reading fan state is unprivileged. **Writing** fan speed is enforced by the SMC
 firmware to require root, so any command that changes the fans must run under `sudo`.
 
-## Build & install
+## Install
 
-Requires the Swift toolchain (Xcode or Command Line Tools).
+Requires the Swift toolchain (Xcode or Command Line Tools). From the repo root:
+
+```sh
+./install.sh            # build and install the fan-run binary to /usr/local/bin
+./install.sh --all      # also install the man page and zsh completion
+./install.sh uninstall  # remove everything it installed
+```
+
+`install.sh` builds a release binary and copies it into place with `sudo` (writing
+to `/usr/local/bin` needs root). Use `--man` or `--completion` to install just one
+of the extras. After installing, `fan-run status`, `sudo fan-run 100`, etc. work
+from anywhere.
+
+> If `sudo` reports you are "not in the sudoers file" (common on managed Macs),
+> grant yourself admin — e.g. via Privileges.app — and re-run.
+
+### Manual install (alternative)
+
+If you'd rather not use the script:
 
 ```sh
 swift build -c release
 sudo cp .build/release/fan-run /usr/local/bin/fan-run
+sudo cp man/fan-run.1 /usr/share/man/man1/fan-run.1            # optional: man fan-run
+sudo cp completions/_fan-run /usr/share/zsh/site-functions/    # optional: zsh completion
 ```
 
-Then `fan-run status`, `sudo fan-run 100`, etc. work from anywhere.
-
-### Man page (optional)
-
-```sh
-sudo cp man/fan-run.1 /usr/share/man/man1/fan-run.1
-man fan-run
-```
-
-### zsh completion (optional)
-
-Copy the completion to a directory on your `$fpath` and restart your shell:
-
-```sh
-sudo cp completions/_fan-run /usr/share/zsh/site-functions/_fan-run
-```
-
-It completes the `status`/`auto` commands, the `--fan`/`-f` flag, and hints the
-fan indices.
+The zsh completion completes the `status`/`auto` commands, the `--fan`/`-f` flag,
+and hints the fan indices (restart your shell after installing it).
 
 ## Tests
 
