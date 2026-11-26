@@ -19,6 +19,77 @@ private var writeE2EEnabled: Bool {
     ProcessInfo.processInfo.environment["FANRUN_E2E"] == "1" && isRoot()
 }
 
+// Locate the fan-run binary that belongs to the SAME build as this test. Several
+// stale .build* dirs may exist from earlier builds, so we must not grab an
+// arbitrary one — that would test the wrong binary.
+func fanRunBinaryURL() -> URL? {
+    let fm = FileManager.default
+
+    func usable(_ url: URL) -> Bool {
+        fm.isExecutableFile(atPath: url.path) && !url.path.contains(".xctest")
+    }
+
+    // Strategy 1: walk up from the running executable's directory. When the test
+    // runs from an .xctest bundle in the products dir, fan-run is a sibling a few
+    // levels up. This ties us to the current build.
+    var dir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+    for _ in 0..<8 {
+        let candidate = dir.appendingPathComponent("fan-run")
+        if usable(candidate) { return candidate }
+        let parent = dir.deletingLastPathComponent()
+        if parent == dir { break }
+        dir = parent
+    }
+
+    // Strategy 2: find which .build* directory arguments[0] lives under and look
+    // only inside it. Pins us to the current build even when arguments[0] is a
+    // helper path rather than the xctest bundle.
+    let argParts = URL(fileURLWithPath: CommandLine.arguments[0]).pathComponents
+    if let idx = argParts.lastIndex(where: { $0.hasPrefix(".build") }) {
+        let root = URL(fileURLWithPath: "/" + argParts[1...idx].joined(separator: "/"))
+        for sub in ["out/Products/Debug/fan-run", "debug/fan-run", "release/fan-run"] {
+            let candidate = root.appendingPathComponent(sub)
+            if usable(candidate) { return candidate }
+        }
+    }
+
+    // Strategy 3 (last resort): scan build output under the working directory and
+    // pick the MOST RECENTLY BUILT fan-run — the freshest binary matches the test
+    // code currently running.
+    let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+    var newest: (url: URL, mtime: Date)?
+    if let items = try? fm.contentsOfDirectory(atPath: cwd.path) {
+        for name in items where name.hasPrefix(".build") {
+            let base = cwd.appendingPathComponent(name)
+            for sub in ["out/Products/Debug/fan-run", "debug/fan-run", "release/fan-run"] {
+                let candidate = base.appendingPathComponent(sub)
+                guard usable(candidate),
+                      let attrs = try? fm.attributesOfItem(atPath: candidate.path),
+                      let mtime = attrs[.modificationDate] as? Date else { continue }
+                if newest == nil || mtime > newest!.mtime {
+                    newest = (candidate, mtime)
+                }
+            }
+        }
+    }
+    return newest?.url
+}
+
+// Run the fan-run binary and capture combined stdout/stderr + exit status.
+@discardableResult
+func runFanRun(_ binary: URL, _ args: [String]) -> (status: Int32, out: String) {
+    let proc = Process()
+    proc.executableURL = binary
+    proc.arguments = args
+    let pipe = Pipe()
+    proc.standardOutput = pipe
+    proc.standardError = pipe
+    do { try proc.run() } catch { return (-1, "failed to launch: \(error)") }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    proc.waitUntilExit()
+    return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+}
+
 @Suite struct E2EReadbackTests {
     @Test func opensSMCConnection() throws {
         _ = try SMC()
@@ -58,9 +129,67 @@ private var writeE2EEnabled: Bool {
     }
 }
 
+// CLI status output format — runs the real binary's read-only `status` command,
+// which needs no root, so this suite is NOT gated.
+@Suite struct E2EStatusFormatTests {
+    @Test func statusListsEveryFanWithRanges() throws {
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
+        let smc = try SMC()
+        let fans = try Fan.discover(smc)
+        try #require(!fans.isEmpty)
+
+        let result = runFanRun(binary, ["status"])
+        #expect(result.status == 0, "status should exit 0: \(result.out)")
+
+        let lines = result.out.split(separator: "\n").filter { !$0.isEmpty }
+        #expect(lines.count == fans.count,
+                "status should print one line per fan (\(fans.count)): \(result.out)")
+
+        for fan in fans {
+            #expect(result.out.contains(fan.name),
+                    "status should name \(fan.name): \(result.out)")
+        }
+        // Each line carries an "RPM" unit and a bracketed mode token.
+        for line in lines {
+            #expect(line.contains("RPM"), "status line should show RPM: \(line)")
+            #expect(line.contains("[") && line.contains("]"),
+                    "status line should show a [mode]: \(line)")
+        }
+    }
+
+    @Test func helpExitsZeroAndDescribesUsage() throws {
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
+        let result = runFanRun(binary, ["--help"])
+        #expect(result.status == 0)
+        #expect(result.out.contains("USAGE"))
+        #expect(result.out.contains("--fan"))
+    }
+
+    @Test func noArgsPrintsUsageAndExitsZero() throws {
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
+        let result = runFanRun(binary, [])
+        #expect(result.status == 0)
+        #expect(result.out.contains("USAGE"))
+    }
+
+    @Test func badArgExitsNonZero() throws {
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
+        let result = runFanRun(binary, ["banana"])
+        #expect(result.status != 0)
+        #expect(result.out.lowercased().contains("not a percentage or command"))
+    }
+}
+
+// All hardware-WRITING suites live inside this one serialized parent so they
+// never run concurrently with each other — otherwise two suites writing to the
+// same fan interleave (e.g. a 100% spin-up test racing a 35% set test on fan 0).
+// Gated behind sudo + FANRUN_E2E=1.
 @Suite(.enabled(if: writeE2EEnabled,
                 "set sudo + FANRUN_E2E=1 to run the fan-spinning e2e tests"),
        .serialized)
+struct E2EHardwareWrites {
+
+@Suite(.serialized)
 struct E2EWriteTests {
     // Restore every fan to automatic control. Called in defer so the fans are
     // never left pinned, even if an expectation fails or the test throws.
@@ -197,93 +326,18 @@ struct E2EWriteTests {
 
 // CLI-level e2e: drive the actual built `fan-run` binary with `--fan`, exercising
 // the full parse -> selectFans -> SMC write path, then restore via the binary.
-// Gated identically to the library write tests; also needs the release binary.
-@Suite(.enabled(if: writeE2EEnabled,
-                "set sudo + FANRUN_E2E=1 to run the fan-spinning e2e tests"),
-       .serialized)
+@Suite(.serialized)
 struct E2ECLITests {
-    // Locate the fan-run binary that belongs to the SAME build as this test.
-    // Several stale .build* dirs may exist from earlier builds, so we must not
-    // grab an arbitrary one — that would test the wrong binary.
-    private func binaryURL() -> URL? {
-        let fm = FileManager.default
-
-        func usable(_ url: URL) -> Bool {
-            fm.isExecutableFile(atPath: url.path) && !url.path.contains(".xctest")
-        }
-
-        // Strategy 1: walk up from the running executable's directory. When the
-        // test runs from an .xctest bundle in the products dir, fan-run is a
-        // sibling a few levels up. This ties us to the current build.
-        var dir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-        for _ in 0..<8 {
-            let candidate = dir.appendingPathComponent("fan-run")
-            if usable(candidate) { return candidate }
-            let parent = dir.deletingLastPathComponent()
-            if parent == dir { break }
-            dir = parent
-        }
-
-        // Strategy 2: find which .build* directory arguments[0] lives under and
-        // look only inside it. This still pins us to the current build even when
-        // arguments[0] is a helper path rather than the xctest bundle.
-        let argParts = URL(fileURLWithPath: CommandLine.arguments[0]).pathComponents
-        if let idx = argParts.lastIndex(where: { $0.hasPrefix(".build") }) {
-            let root = URL(fileURLWithPath: "/" + argParts[1...idx].joined(separator: "/"))
-            for sub in ["out/Products/Debug/fan-run", "debug/fan-run", "release/fan-run"] {
-                let candidate = root.appendingPathComponent(sub)
-                if usable(candidate) { return candidate }
-            }
-        }
-
-        // Strategy 3 (last resort): scan build output under the working directory
-        // and pick the MOST RECENTLY BUILT fan-run — the freshest binary matches
-        // the test code currently running.
-        // may be several stale .build* dirs from earlier builds; the freshest
-        // binary is the one that matches the test code currently running.
-        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
-        var newest: (url: URL, mtime: Date)?
-        if let items = try? fm.contentsOfDirectory(atPath: cwd.path) {
-            for name in items where name.hasPrefix(".build") {
-                let base = cwd.appendingPathComponent(name)
-                for sub in ["out/Products/Debug/fan-run", "debug/fan-run", "release/fan-run"] {
-                    let candidate = base.appendingPathComponent(sub)
-                    guard usable(candidate),
-                          let attrs = try? fm.attributesOfItem(atPath: candidate.path),
-                          let mtime = attrs[.modificationDate] as? Date else { continue }
-                    if newest == nil || mtime > newest!.mtime {
-                        newest = (candidate, mtime)
-                    }
-                }
-            }
-        }
-        return newest?.url
-    }
-
-    @discardableResult
-    private func run(_ binary: URL, _ args: [String]) -> (status: Int32, out: String) {
-        let proc = Process()
-        proc.executableURL = binary
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        do { try proc.run() } catch { return (-1, "failed to launch: \(error)") }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        proc.waitUntilExit()
-        return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
-    }
-
     @Test func cliSetSingleFanThenAuto() throws {
-        let binary = try #require(binaryURL(), "fan-run binary not found next to tests")
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
         let smc = try SMC()
         let fans = try Fan.discover(smc)
         try #require(fans.count >= 2, "needs ≥2 fans to prove single-fan targeting")
         // Always hand control back, even if an expectation fails.
-        defer { run(binary, ["auto"]) }
+        defer { runFanRun(binary, ["auto"]) }
 
         // Set fan 0 to 30% via the real CLI.
-        let set = run(binary, ["30", "--fan", "0"])
+        let set = runFanRun(binary, ["30", "--fan", "0"])
         #expect(set.status == 0, "CLI set should exit 0, got \(set.status): \(set.out)")
         #expect(set.out.contains(fans[0].name),
                 "CLI output should name the targeted fan 0 [\(binary.path)]: \(set.out)")
@@ -302,23 +356,67 @@ struct E2ECLITests {
         #expect(becameManual, "fan 0 should be manual after CLI `30 --fan 0`")
 
         // Restore via the CLI and confirm it leaves manual.
-        let auto = run(binary, ["auto", "--fan", "0"])
+        let auto = runFanRun(binary, ["auto", "--fan", "0"])
         #expect(auto.status == 0, "CLI auto should exit 0, got \(auto.status): \(auto.out)")
     }
 
     @Test func cliRejectsBadFanIndex() throws {
-        let binary = try #require(binaryURL(), "fan-run binary not found next to tests")
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
         let smc = try SMC()
         let count = try Fan.discover(smc).count
         // An index one past the last valid fan must be rejected (non-zero exit).
-        let result = run(binary, ["30", "--fan", String(count)])
+        let result = runFanRun(binary, ["30", "--fan", String(count)])
         // defer restore in case a buggy binary actually set fans.
-        defer { run(binary, ["auto"]) }
+        defer { runFanRun(binary, ["auto"]) }
         #expect(result.status != 0,
                 "out-of-range fan index should fail [\(binary.path)]: \(result.out)")
         #expect(result.out.lowercased().contains("no fan with index"),
                 "error should explain the bad index [\(binary.path)]: \(result.out)")
     }
+
+    // After setting a fan via the CLI, `status` should report that fan in manual
+    // mode and the SMC target should converge to what we asked for — a full
+    // round-trip through the binary.
+    @Test func cliSetThenStatusShowsManualTarget() throws {
+        let binary = try #require(fanRunBinaryURL(), "fan-run binary not found next to tests")
+        let smc = try SMC()
+        let fans = try Fan.discover(smc)
+        try #require(!fans.isEmpty)
+        defer { runFanRun(binary, ["auto"]) }
+
+        // Start clean: a prior test may have left fan 0 at a high target in
+        // auto mode. Reset and let the firmware settle before we measure.
+        runFanRun(binary, ["auto", "--fan", "0"])
+        usleep(500_000)
+
+        let want = fans[0].percentToRPM(35)
+        let set = runFanRun(binary, ["35", "--fan", "0"])
+        #expect(set.status == 0, "set should succeed: \(set.out)")
+
+        // status must report a fan in manual mode.
+        var sawManual = false
+        for _ in 0..<50 {
+            if runFanRun(binary, ["status"]).out.lowercased().contains("manual") {
+                sawManual = true; break
+            }
+            usleep(100_000)
+        }
+        #expect(sawManual, "status should report a fan in manual mode after a CLI set")
+
+        // Poll the SMC target until it converges to our requested RPM. In manual
+        // mode F0Tg reflects our write; it can take a moment to apply.
+        let tgKey = "F\(fans[0].index)Tg"
+        var tg: Float = 0
+        var converged = false
+        for _ in 0..<50 {
+            tg = (try? smc.read(tgKey))?.asFloat ?? 0
+            if abs(tg - want) <= max(50, want * 0.02) { converged = true; break }
+            usleep(100_000)
+        }
+        #expect(converged, "target should converge to ~\(Int(want)); SMC reports \(Int(tg))")
+    }
 }
+
+} // end E2EHardwareWrites
 
 

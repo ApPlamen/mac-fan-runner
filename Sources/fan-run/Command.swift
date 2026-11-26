@@ -17,6 +17,7 @@ enum ParseError: Error, Equatable, CustomStringConvertible {
     case missingPercent
     case badPercent(String)
     case percentOutOfRange(String)
+    case unexpectedArgument(String)
 
     var description: String {
         switch self {
@@ -27,6 +28,7 @@ enum ParseError: Error, Equatable, CustomStringConvertible {
         case .missingPercent: return "expected a percentage (0–100)"
         case .badPercent(let v): return "not a percentage or command: '\(v)'"
         case .percentOutOfRange(let v): return "percent must be between 0 and 100 (got \(v))"
+        case .unexpectedArgument(let a): return "unexpected argument: '\(a)'"
         }
     }
 }
@@ -63,6 +65,11 @@ func parseCommand(_ args: [String]) throws -> Command {
     guard let first = positional.first else {
         // Only a --fan flag with no action.
         throw ParseError.missingPercent
+    }
+    // Each command takes exactly one positional token (the action or percent);
+    // anything extra is almost certainly a mistake, so reject it.
+    if positional.count > 1 {
+        throw ParseError.unexpectedArgument(positional[1])
     }
 
     switch first.lowercased() {

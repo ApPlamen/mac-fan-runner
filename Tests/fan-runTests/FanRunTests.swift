@@ -41,6 +41,19 @@ import Testing
     @Test func equalMinMaxAlwaysReturnsThatValue() {
         #expect(scaleRPM(percent: 73, min: 3000, max: 3000) == 3000)
     }
+
+    @Test func highMinLowMaxYieldsDescendingRange() {
+        // Defensive: if min > max somehow, the linear formula still interpolates.
+        // 0% -> min, 100% -> max (even if max < min).
+        #expect(scaleRPM(percent: 0, min: 5000, max: 1000) == 5000)
+        #expect(scaleRPM(percent: 100, min: 5000, max: 1000) == 1000)
+    }
+
+    @Test func oneAndNinetyNinePercent() {
+        let min: Float = 1000, max: Float = 6000
+        #expect(scaleRPM(percent: 1, min: min, max: max) == min + 0.01 * (max - min))
+        #expect(scaleRPM(percent: 99, min: min, max: max) == min + 0.99 * (max - min))
+    }
 }
 
 @Suite struct FanKeyTests {
@@ -170,6 +183,44 @@ import Testing
         let v = SMCValue(dataType: fourCC("flt "), size: 4, bytes: [0, 0, 0, 0])
         #expect(v.typeString == "flt ")
     }
+
+    @Test func ui32MaxValue() {
+        let v = SMCValue(dataType: fourCC("ui32"), size: 4, bytes: [0xFF, 0xFF, 0xFF, 0xFF])
+        #expect(v.asUInt32 == 4_294_967_295)
+    }
+
+    @Test func ui32TooShortReturnsNil() {
+        let v = SMCValue(dataType: fourCC("ui32"), size: 3, bytes: [0, 0, 0x09])
+        #expect(v.asUInt32 == nil)
+    }
+
+    @Test func ui16TooShortReturnsNil() {
+        let v = SMCValue(dataType: fourCC("ui16"), size: 1, bytes: [0x01])
+        #expect(v.asUInt32 == nil)
+        #expect(v.asFloat == nil)
+    }
+
+    @Test func fpe2Zero() {
+        let v = SMCValue(dataType: fourCC("fpe2"), size: 2, bytes: [0x00, 0x00])
+        #expect(v.asFloat == 0.0)
+    }
+
+    @Test func fpe2TooShortReturnsNil() {
+        let v = SMCValue(dataType: fourCC("fpe2"), size: 1, bytes: [0x10])
+        #expect(v.asFloat == nil)
+    }
+
+    @Test func floatZero() {
+        let v = SMCValue(dataType: fourCC("flt "), size: 4, bytes: [0, 0, 0, 0])
+        #expect(v.asFloat == 0.0)
+    }
+
+    @Test func unknownTypeReturnsNil() {
+        // An unrecognized type has no numeric interpretation.
+        let v = SMCValue(dataType: fourCC("xxxx"), size: 4, bytes: [0, 0, 0, 0x05])
+        #expect(v.asFloat == nil)
+        #expect(v.asUInt32 == nil)
+    }
 }
 
 @Suite struct EncodeRPMTests {
@@ -201,6 +252,23 @@ import Testing
         #expect(throws: (any Error).self) {
             try encodeRPMBytes(dataType: "ui8 ", rpm: 1000)
         }
+    }
+
+    @Test func fpe2EncodesZero() throws {
+        let bytes = try encodeRPMBytes(dataType: "fpe2", rpm: 0)
+        #expect(bytes == [0x00, 0x00])
+    }
+
+    @Test func floatEncodesZero() throws {
+        let bytes = try encodeRPMBytes(dataType: "flt ", rpm: 0)
+        let v = SMCValue(dataType: fourCC("flt "), size: 4, bytes: bytes)
+        #expect(v.asFloat == 0)
+    }
+
+    @Test func fpe2NegativeClampsToZero() throws {
+        // Negative RPM makes no sense; the encoder clamps to 0.
+        let bytes = try encodeRPMBytes(dataType: "fpe2", rpm: -500)
+        #expect(bytes == [0x00, 0x00])
     }
 }
 
@@ -308,6 +376,67 @@ import Testing
 
     @Test func fractionalPercentAccepted() throws {
         #expect(try parseCommand(["33.5"]) == .set(percent: 33.5, fan: nil))
+    }
+
+    // --- Edge cases ---
+
+    @Test func extraPositionalRejected() {
+        #expect(throws: ParseError.unexpectedArgument("90")) {
+            try parseCommand(["80", "90"])
+        }
+        #expect(throws: ParseError.unexpectedArgument("extra")) {
+            try parseCommand(["auto", "extra"])
+        }
+        #expect(throws: ParseError.unexpectedArgument("junk")) {
+            try parseCommand(["status", "junk"])
+        }
+    }
+
+    @Test func extraPositionalRejectedEvenWithFanFlag() {
+        // The --fan flag is consumed, but a second bare token is still extra.
+        #expect(throws: ParseError.unexpectedArgument("90")) {
+            try parseCommand(["80", "--fan", "0", "90"])
+        }
+    }
+
+    @Test func repeatedFanFlagLastWins() throws {
+        #expect(try parseCommand(["--fan", "0", "--fan", "1", "80"])
+                == .set(percent: 80, fan: 1))
+    }
+
+    @Test func emptyFanEqualsThrows() {
+        #expect(throws: ParseError.badFanValue("")) { try parseCommand(["--fan=", "80"]) }
+    }
+
+    @Test func helpWinsOverFanFlag() throws {
+        // --help is an action token; a stray --fan is consumed but ignored.
+        #expect(try parseCommand(["--fan", "0", "--help"]) == .help)
+    }
+
+    @Test func boundaryPercentsAccepted() throws {
+        #expect(try parseCommand(["0"]) == .set(percent: 0, fan: nil))
+        #expect(try parseCommand(["100"]) == .set(percent: 100, fan: nil))
+    }
+
+    @Test func justOverHundredRejected() {
+        #expect(throws: ParseError.percentOutOfRange("100.0001")) {
+            try parseCommand(["100.0001"])
+        }
+    }
+
+    @Test func nanPercentRejected() {
+        // Double("nan") parses, but must not slip through the range check.
+        #expect(throws: ParseError.percentOutOfRange("nan")) { try parseCommand(["nan"]) }
+    }
+
+    @Test func infinityPercentRejected() {
+        #expect(throws: ParseError.percentOutOfRange("inf")) { try parseCommand(["inf"]) }
+    }
+
+    @Test func largeFanIndexParses() throws {
+        // Parsing does not know how many fans exist; large indices are accepted
+        // here and rejected later at selection time.
+        #expect(try parseCommand(["50", "--fan", "99"]) == .set(percent: 50, fan: 99))
     }
 }
 
